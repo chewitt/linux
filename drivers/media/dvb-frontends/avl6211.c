@@ -13,9 +13,13 @@
 #include <linux/init.h>
 #include <linux/delay.h>
 #include <linux/i2c.h>
+#include <linux/gpio/consumer.h>
+#include <linux/mod_devicetable.h>
+#include <linux/property.h>
 #include <linux/version.h>
 
 #include "media/dvb_frontend.h"
+#include <media/dvb_fwnode.h>
 #include "avl6211_reg.h"
 #include "avl6211.h"
 
@@ -2089,6 +2093,118 @@ err1:
 }
 
 EXPORT_SYMBOL_GPL(avl6211_attach);
+
+/*
+ * Device-tree glue: the chip as an I2C device that provides its frontend as a
+ * frontend part (include/media/dvb_fwnode.h). The driver also runs the AV2011
+ * tuner behind the chip's I2C repeater, so there is no tuner part. The
+ * legacy attach function creates the frontend each time a TS receiver gets
+ * it.
+ */
+struct avl6211_dt {
+	struct dvb_fe_part part;
+	struct avl6211_config cfg;
+	struct i2c_adapter *i2c;
+};
+
+static struct dvb_frontend *avl6211_dt_get_frontend(struct dvb_fe_part *part)
+{
+	struct avl6211_dt *dt = container_of(part, struct avl6211_dt, part);
+	struct dvb_frontend *fe;
+
+	fe = dvb_attach(avl6211_attach, dt->i2c, &dt->cfg, 0);
+
+	return fe ?: ERR_PTR(-ENODEV);
+}
+
+static const struct dvb_fe_part_ops avl6211_dt_part_ops = {
+	.get_frontend = avl6211_dt_get_frontend,
+};
+
+/* the AV2011 tuner and the board settings of the WeTek Play 2 card */
+static const struct avl6211_config avl6211_dt_default_config = {
+	.tuner_address = 0xc4,
+	.tuner_i2c_clock = 200,
+	.demod_refclk = 9,
+	.tuner_rfagc = 1,
+	.use_lnb_pin59 = 1,
+};
+
+static int avl6211_dt_probe(struct i2c_client *client)
+{
+	struct device *dev = &client->dev;
+	struct fwnode_handle *ep __free(fwnode_handle) = NULL;
+	struct dvb_ts_endpoint ts = { };
+	struct gpio_desc *reset;
+	struct avl6211_dt *dt;
+	int ret;
+
+	dt = devm_kzalloc(dev, sizeof(*dt), GFP_KERNEL);
+	if (!dt)
+		return -ENOMEM;
+
+	dt->cfg = avl6211_dt_default_config;
+	dt->cfg.demod_address = client->addr;
+	dt->i2c = client->adapter;
+
+	/* also when the TS receiver is disabled */
+	ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(dev), DVB_FE_PORT_OUT,
+					     0, FWNODE_GRAPH_ENDPOINT_NEXT |
+					     FWNODE_GRAPH_DEVICE_DISABLED);
+	if (!ep)
+		return dev_err_probe(dev, -EINVAL, "no TS output endpoint\n");
+
+	ret = dvb_fwnode_ts_endpoint_parse(ep, &ts);
+	if (ret)
+		return dev_err_probe(dev, ret, "invalid TS output endpoint\n");
+
+	if (ts.bus_width == 1) {
+		/* serial output on MPEG_DATA_0 or MPEG_DATA_7 */
+		if (ts.data_shift != 0 && ts.data_shift != 7)
+			return dev_err_probe(dev, -EINVAL,
+					     "serial TS only on data line 0 or 7\n");
+		dt->cfg.mpeg_mode = 1;
+		dt->cfg.mpeg_pin = ts.data_shift == 7;
+	}
+	/*
+	 * mpeg_pol: 0 falling, 1 rising edge (the driver's names), taken to be
+	 * the sampling edge; rising unless pclk-sample says falling
+	 */
+	dt->cfg.mpeg_pol = ts.clk_edge != DVB_TS_CLK_EDGE_FALLING;
+
+	/* the GPIO's active level holds the chip in reset */
+	reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(reset))
+		return dev_err_probe(dev, PTR_ERR(reset),
+				     "failed to get reset GPIO\n");
+	if (reset) {
+		msleep(600);
+		gpiod_set_value_cansleep(reset, 0);
+		msleep(200);
+	}
+
+	dt->part.dev = dev;
+	dt->part.ops = &avl6211_dt_part_ops;
+	dt->part.in_port = DVB_FE_PORT_NONE;
+	dt->part.out_port = DVB_FE_PORT_OUT;
+
+	return devm_dvb_fe_part_register(&dt->part);
+}
+
+static const struct of_device_id avl6211_of_match[] = {
+	{ .compatible = "availink,avl6211" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, avl6211_of_match);
+
+static struct i2c_driver avl6211_dt_driver = {
+	.driver = {
+		.name = "avl6211",
+		.of_match_table = avl6211_of_match,
+	},
+	.probe = avl6211_dt_probe,
+};
+module_i2c_driver(avl6211_dt_driver);
 
 MODULE_DESCRIPTION("Availink AVL6211/AV2011 Demod/Tuner Driver");
 MODULE_AUTHOR("Sasa Savic <sasa.savic.sr@gmail.com>");
