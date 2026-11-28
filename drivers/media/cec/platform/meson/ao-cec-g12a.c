@@ -21,6 +21,7 @@
 #include <linux/interrupt.h>
 #include <linux/reset.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 #include <linux/regmap.h>
 #include <media/cec.h>
 #include <media/cec-notifier.h>
@@ -181,6 +182,7 @@ struct meson_ao_cec_g12a_device {
 	struct cec_notifier		*notify;
 	struct cec_adapter		*adap;
 	struct cec_msg			rx_msg;
+	struct delayed_work		tx_err_work;
 	struct clk			*oscin;
 	struct clk			*core;
 	const struct meson_ao_cec_g12a_data *data;
@@ -450,6 +452,18 @@ static void meson_ao_cec_g12a_irq_rx(struct meson_ao_cec_g12a_device *ao_cec)
 	cec_received_msg(ao_cec->adap, &ao_cec->rx_msg);
 }
 
+/* Raised at once if another initiator holds the bus, retry once it is free */
+#define CECB_TX_ERR_DELAY_MS		100
+
+static void meson_ao_cec_g12a_tx_err_work(struct work_struct *work)
+{
+	struct meson_ao_cec_g12a_device *ao_cec =
+		container_of(work, struct meson_ao_cec_g12a_device,
+			     tx_err_work.work);
+
+	cec_transmit_attempt_done(ao_cec->adap, CEC_TX_STATUS_ERROR);
+}
+
 static irqreturn_t meson_ao_cec_g12a_irq(int irq, void *data)
 {
 	struct meson_ao_cec_g12a_device *ao_cec = data;
@@ -472,7 +486,8 @@ static irqreturn_t meson_ao_cec_g12a_irq_thread(int irq, void *data)
 
 	/* DONE can be raised together with INITIATOR_ERR */
 	if (stat & CECB_INTR_INITIATOR_ERR)
-		cec_transmit_attempt_done(ao_cec->adap, CEC_TX_STATUS_ERROR);
+		schedule_delayed_work(&ao_cec->tx_err_work,
+				      msecs_to_jiffies(CECB_TX_ERR_DELAY_MS));
 	else if (stat & CECB_INTR_DONE)
 		cec_transmit_attempt_done(ao_cec->adap, CEC_TX_STATUS_OK);
 
@@ -584,6 +599,7 @@ static int meson_ao_cec_g12a_adap_enable(struct cec_adapter *adap, bool enable)
 	struct meson_ao_cec_g12a_device *ao_cec = adap->priv;
 
 	meson_ao_cec_g12a_irq_setup(ao_cec, false);
+	cancel_delayed_work(&ao_cec->tx_err_work);
 
 	regmap_update_bits(ao_cec->regmap, CECB_GEN_CNTL_REG,
 			   CECB_GEN_CNTL_RESET, CECB_GEN_CNTL_RESET);
@@ -651,6 +667,7 @@ static int meson_ao_cec_g12a_probe(struct platform_device *pdev)
 	}
 
 	spin_lock_init(&ao_cec->cec_reg_lock);
+	INIT_DELAYED_WORK(&ao_cec->tx_err_work, meson_ao_cec_g12a_tx_err_work);
 	ao_cec->pdev = pdev;
 
 	ao_cec->adap = cec_allocate_adapter(&meson_ao_cec_g12a_ops, ao_cec,
@@ -745,6 +762,9 @@ out_probe_adapter:
 static void meson_ao_cec_g12a_remove(struct platform_device *pdev)
 {
 	struct meson_ao_cec_g12a_device *ao_cec = platform_get_drvdata(pdev);
+
+	meson_ao_cec_g12a_irq_setup(ao_cec, false);
+	cancel_delayed_work_sync(&ao_cec->tx_err_work);
 
 	clk_disable_unprepare(ao_cec->core);
 
