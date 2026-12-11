@@ -12,6 +12,11 @@
 
 static const struct sdio_device_id rtw_8189es_id_table[] = {
 	{
+		SDIO_DEVICE(SDIO_VENDOR_ID_REALTEK,
+			    SDIO_DEVICE_ID_REALTEK_RTW8189ES),
+		.driver_data = (kernel_ulong_t)&rtw8189e_hw_spec,
+	},
+	{
 		SDIO_DEVICE(SDIO_VENDOR_ID_SMARTCHIP,
 			    SDIO_DEVICE_ID_SMARTCHIP_S9082C),
 		.driver_data = (kernel_ulong_t)&rtw8189e_hw_spec,
