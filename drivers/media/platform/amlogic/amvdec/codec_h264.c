@@ -933,6 +933,8 @@ static void codec_h264_watch_timeout(struct work_struct *work)
 	/* Let a handler already running finish, and no new one start. */
 	meson_amvdec_write_dos(core, ASSIST_MBOX1_MASK, 0);
 	synchronize_irq(core->irq);
+	if (core->irq_mbox0 > 0)
+		synchronize_irq(core->irq_mbox0);
 	codec_h264_multi_abort(sess);
 }
 
