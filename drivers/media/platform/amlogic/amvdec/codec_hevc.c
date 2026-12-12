@@ -2178,6 +2178,13 @@ void meson_amvdec_codec_hevc_request_input_ready(struct amvdec_session *sess, u6
 				ts, end, atomic_read(&sess->esparser_queued_bufs));
 			codec_hevc_stall_arm(hevc);
 		}
+	} else if (!hevc->request_parked && !hevc->request_failed) {
+		/*
+		 * The first request of the session, or of a restarted stream:
+		 * the firmware searches it with no slice header reported yet,
+		 * and may never report one.
+		 */
+		codec_hevc_stall_arm(hevc);
 	}
 	mutex_unlock(&hevc->lock);
 }
@@ -2254,6 +2261,12 @@ static irqreturn_t codec_hevc_threaded_isr(struct amvdec_session *sess)
 			"input starved status=%x queued=%d; waiting\n",
 			dec_status,
 			atomic_read(&sess->esparser_queued_bufs));
+		/*
+		 * Still owed a verdict.  The interrupt disarmed the watchdog,
+		 * which tells starvation (no input queued) from a request whose
+		 * input the firmware searched to the end without a picture.
+		 */
+		codec_hevc_stall_arm(hevc);
 		goto unlock;
 	}
 	/*
