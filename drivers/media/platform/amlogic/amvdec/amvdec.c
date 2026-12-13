@@ -648,6 +648,23 @@ vdec_supports_pixfmt_cap(const struct amvdec_format *fmt_out, u32 pixfmt_cap)
 	return 0;
 }
 
+static unsigned int fbc_default = 1;
+module_param(fbc_default, uint, 0644);
+MODULE_PARM_DESC(fbc_default,
+		 "Default CAPTURE format where compressed frame buffers exist: 0 NV12, 1 compressed above 1920x1088 (default), 2 always compressed");
+
+static u32 vdec_default_pixfmt_cap(const struct amvdec_format *fmt_out,
+				   u32 width, u32 height)
+{
+	unsigned int mode = READ_ONCE(fbc_default);
+
+	if (mode && vdec_supports_pixfmt_cap(fmt_out, V4L2_PIX_FMT_AM21B) &&
+	    (mode > 1 || width * height > 1920 * 1088))
+		return V4L2_PIX_FMT_AM21B;
+
+	return fmt_out->pixfmts_cap[0];
+}
+
 static const struct amvdec_format *
 vdec_try_fmt_common(struct amvdec_session *sess, u32 size,
 		    struct v4l2_format *f)
@@ -692,7 +709,9 @@ vdec_try_fmt_common(struct amvdec_session *sess, u32 size,
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		fmt_out = sess->fmt_out;
 		if (!vdec_supports_pixfmt_cap(fmt_out, pixmp->pixelformat))
-			pixmp->pixelformat = fmt_out->pixfmts_cap[0];
+			pixmp->pixelformat =
+				vdec_default_pixfmt_cap(fmt_out, pixmp->width,
+							pixmp->height);
 
 		memset(pfmt[1].reserved, 0, sizeof(pfmt[1].reserved));
 		if (pixmp->pixelformat == V4L2_PIX_FMT_NV12M) {
@@ -793,7 +812,8 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		pixfmt_out = pixmp->pixelformat;
-		pixfmt_cap = sess->pixfmt_cap;
+		pixfmt_cap = vdec_default_pixfmt_cap(fmt_out, orig_pixmp.width,
+						     orig_pixmp.height);
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		pixfmt_cap = pixmp->pixelformat;
 		pixfmt_out = sess->fmt_out->pixfmt;
@@ -815,6 +835,7 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 		sess->quantization = pixmp->quantization;
 		sess->xfer_func = pixmp->xfer_func;
 		sess->src_buffer_size = pixmp->plane_fmt[0].sizeimage;
+		sess->fmt_out = fmt_out;
 	}
 
 	memset(&format, 0, sizeof(format));
@@ -828,10 +849,7 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	sess->width = format.fmt.pix_mp.width;
 	sess->height = format.fmt.pix_mp.height;
 
-	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
-		sess->fmt_out = fmt_out;
-	else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
-		sess->pixfmt_cap = format.fmt.pix_mp.pixelformat;
+	sess->pixfmt_cap = format.fmt.pix_mp.pixelformat;
 
 	return 0;
 }
