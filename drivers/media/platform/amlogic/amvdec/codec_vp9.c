@@ -390,6 +390,7 @@ struct vp9_frame {
 	u32 input_end;
 	unsigned int width;
 	unsigned int height;
+	u32 decode_idx;
 };
 
 struct codec_vp9 {
@@ -425,6 +426,7 @@ struct codec_vp9 {
 	u32 frames_num;
 
 	struct vp9_frame *frame_refs[REFS_PER_FRAME];
+	u32 decode_count;
 
 	u32 lcu_total;
 
@@ -946,14 +948,17 @@ static int codec_vp9_stop(struct amvdec_session *sess)
 }
 
 /*
- * Program LAST & GOLDEN frames into the motion compensation reference cache
- * controller
+ * Program the two distinct references closest in decode order into the
+ * motion compensation reference cache controller
  */
 static void codec_vp9_set_mcrcc(struct amvdec_session *sess)
 {
 	struct amvdec_core *core = sess->core;
 	struct codec_vp9 *vp9 = sess->priv;
-	u32 val;
+	u32 canvas[REFS_PER_FRAME];
+	u32 dist[REFS_PER_FRAME];
+	unsigned int first = 0, second = 1;
+	int i, j;
 
 	/* Reset mcrcc */
 	meson_amvdec_write_dos(core, HEVCD_MCRCC_CTL1, 0x2);
@@ -964,12 +969,30 @@ static void codec_vp9_set_mcrcc(struct amvdec_session *sess)
 	}
 
 	meson_amvdec_write_dos(core, HEVCD_MPP_ANC_CANVAS_ACCCONFIG_ADDR, BIT(1));
-	val = meson_amvdec_read_dos(core, HEVCD_MPP_ANC_CANVAS_DATA_ADDR) & 0xffff;
-	val |= (val << 16);
-	meson_amvdec_write_dos(core, HEVCD_MCRCC_CTL2, val);
-	val = meson_amvdec_read_dos(core, HEVCD_MPP_ANC_CANVAS_DATA_ADDR) & 0xffff;
-	val |= (val << 16);
-	meson_amvdec_write_dos(core, HEVCD_MCRCC_CTL3, val);
+	for (i = 0; i < REFS_PER_FRAME; i++) {
+		const struct vp9_frame *ref = vp9->frame_refs[i];
+
+		canvas[i] = meson_amvdec_read_dos(core, HEVCD_MPP_ANC_CANVAS_DATA_ADDR) &
+			    0xffff;
+		dist[i] = ref ? abs_diff(ref->decode_idx,
+					 vp9->cur_frame->decode_idx) : U32_MAX;
+		for (j = 0; j < i; j++)
+			if (canvas[j] == canvas[i])
+				dist[i] = U32_MAX;
+	}
+
+	for (i = 1; i < REFS_PER_FRAME; i++)
+		if (dist[i] < dist[first])
+			first = i;
+	second = first ? 0 : 1;
+	for (i = 0; i < REFS_PER_FRAME; i++)
+		if (i != first && dist[i] < dist[second])
+			second = i;
+
+	meson_amvdec_write_dos(core, HEVCD_MCRCC_CTL2,
+			       canvas[first] | (canvas[first] << 16));
+	meson_amvdec_write_dos(core, HEVCD_MCRCC_CTL3,
+			       canvas[second] | (canvas[second] << 16));
 
 	/* Enable mcrcc progressive-mode */
 	meson_amvdec_write_dos(core, HEVCD_MCRCC_CTL1, 0xff0);
@@ -1376,6 +1399,7 @@ static struct vp9_frame *codec_vp9_get_new_frame(struct amvdec_session *sess)
 
 	new_frame->vbuf = vbuf;
 	new_frame->index = vbuf->vb2_buf.index;
+	new_frame->decode_idx = vp9->decode_count++;
 	/*
 	 * intra_only is coded only for hidden pictures (VP9 6.2). Ignore the RPM
 	 * bit for shown pictures.
