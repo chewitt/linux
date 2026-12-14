@@ -51,6 +51,7 @@ extern const struct ieee80211_ops rtw_ops;
 
 struct rtw_dev;
 struct rtw_debugfs;
+struct rtw_fw_state;
 
 enum rtw_hci_type {
 	RTW_HCI_TYPE_PCIE,
@@ -864,6 +865,13 @@ struct rtw_regd {
 struct rtw_chip_ops {
 	int (*power_on)(struct rtw_dev *rtwdev);
 	void (*power_off)(struct rtw_dev *rtwdev);
+	/*
+	 * Runs after MAC power-on; setting it also skips the legacy LDO/SWR
+	 * setup in rtw_mac_pre_system_cfg() before power-on.
+	 */
+	int (*init_system_cfg)(struct rtw_dev *rtwdev);
+	int (*download_fw)(struct rtw_dev *rtwdev, struct rtw_fw_state *fw);
+	int (*init_trx_cfg)(struct rtw_dev *rtwdev);
 	int (*mac_init)(struct rtw_dev *rtwdev);
 	int (*mac_postinit)(struct rtw_dev *rtwdev);
 	int (*dump_fw_crash)(struct rtw_dev *rtwdev);
