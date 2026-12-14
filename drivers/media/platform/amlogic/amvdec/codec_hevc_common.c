@@ -776,6 +776,28 @@ static dma_addr_t codec_hevc_anc_y_addr(struct amvdec_session *sess,
 		comm->mmu_header_paddr[idx] : comm->fbc_buffer_paddr[idx];
 }
 
+static bool codec_hevc_refs_mapped(struct amvdec_session *sess,
+				   struct codec_hevc_common *comm, int is_10bit)
+{
+	unsigned int i;
+
+	if (!meson_amvdec_request_jobs(sess))
+		return true;
+
+	for (i = 0; i < ARRAY_SIZE(sess->request_job.refs); i++) {
+		struct vb2_buffer *ref = sess->request_job.refs[i];
+
+		if (!ref || ref->index >= MAX_REF_PIC_NUM)
+			continue;
+		if (!comm->anc_y_paddr[ref->index] ||
+		    comm->anc_y_paddr[ref->index] !=
+		    codec_hevc_anc_y_addr(sess, comm, ref, is_10bit))
+			return false;
+	}
+
+	return true;
+}
+
 int meson_amvdec_codec_hevc_ensure_frame_buffer(struct amvdec_session *sess,
 				   struct codec_hevc_common *comm,
 				   struct vb2_buffer *vb, int is_10bit)
@@ -787,7 +809,8 @@ int meson_amvdec_codec_hevc_ensure_frame_buffer(struct amvdec_session *sess,
 
 	if (codec_hevc_frame_buffer_backed(sess, comm, idx, is_10bit) &&
 	    comm->anc_y_paddr[idx] &&
-	    comm->anc_y_paddr[idx] == codec_hevc_anc_y_addr(sess, comm, vb, is_10bit))
+	    comm->anc_y_paddr[idx] == codec_hevc_anc_y_addr(sess, comm, vb, is_10bit) &&
+	    codec_hevc_refs_mapped(sess, comm, is_10bit))
 		return 0;
 
 	/* Allocate missing backing for capture buffers added after session setup. */
