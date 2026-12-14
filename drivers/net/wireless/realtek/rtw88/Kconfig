@@ -19,6 +19,7 @@ config RTW88_PCI
 
 config RTW88_SDIO
 	tristate
+	select BITREVERSE
 
 config RTW88_USB
 	tristate

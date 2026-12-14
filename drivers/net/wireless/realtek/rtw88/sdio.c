@@ -6,6 +6,8 @@
  *   Copyright(c) 2018-2019  Realtek Corporation
  */
 
+#include <linux/bitops.h>
+#include <linux/bitrev.h>
 #include <linux/module.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/sdio_func.h>
@@ -40,6 +42,9 @@ static bool rtw_sdio_bus_claim_needed(struct rtw_sdio *rtwsdio)
 
 static u32 rtw_sdio_to_bus_offset(struct rtw_dev *rtwdev, u32 addr)
 {
+	if (rtwdev->chip->ops->sdio_to_bus_offset)
+		return rtwdev->chip->ops->sdio_to_bus_offset(rtwdev, addr);
+
 	switch (addr & RTW_SDIO_BUS_MSK) {
 	case WLAN_IOREG_OFFSET:
 		addr &= WLAN_IOREG_REG_MSK;
@@ -62,8 +67,15 @@ static u32 rtw_sdio_to_bus_offset(struct rtw_dev *rtwdev, u32 addr)
 static bool rtw_sdio_use_memcpy_io(struct rtw_dev *rtwdev, u32 addr,
 				   u8 alignment)
 {
-	return IS_ALIGNED(addr, alignment) &&
-	       test_bit(RTW_FLAG_POWERON, rtwdev->flags);
+	if (!IS_ALIGNED(addr, alignment) ||
+	    !test_bit(RTW_FLAG_POWERON, rtwdev->flags))
+		return false;
+
+	if (rtwdev->chip->ops->sdio_use_cmd52 &&
+	    rtwdev->chip->ops->sdio_use_cmd52(addr))
+		return false;
+
+	return true;
 }
 
 static void rtw_sdio_writel(struct rtw_dev *rtwdev, u32 val, u32 addr,
@@ -259,10 +271,120 @@ static u32 rtw_sdio_indirect_read32(struct rtw_dev *rtwdev, u32 addr,
 	return rtw_sdio_readl(rtwdev, reg_data, err_ret);
 }
 
+static u8 rtw_sdio_nibble_permute(u8 val)
+{
+	/* Swap nibbles after bit-reversing each byte on SDIO local regs. */
+	return rol8(bitrev8(val), 4);
+}
+
+static bool rtw_sdio_s9082c_needs_bitrev(u32 orig_addr, u32 off, u8 width)
+{
+	bool dword_aligned = width == 4 && IS_ALIGNED(orig_addr, 4);
+
+	/* Reserved-page boundary byte 0x0209 stays unscrambled like efuse. */
+	if (off >= FW_START_ADDR_LEGACY || off == REG_EFUSE_CTRL ||
+	    off == REG_DWBCN0_CTRL + 1)
+		return false;
+
+	/*
+	 * On S9082C, the bit-reversal bypass on 0x610/0x618/0x700/0x708 only
+	 * covers bytes +1..+3 during aligned 32-bit accesses (0x610/0x618 use
+	 * direct 32-bit CMD53 or 8-bit CMD52 after power-on); 8/16-bit
+	 * accesses still bit-reverse bytes +1..+3 in hardware, while +0 and
+	 * MACID bytes +4..+5 stay unscrambled for all access widths.
+	 */
+	switch (off) {
+	case REG_MACID:
+	case REG_BSSID:
+	case REG_MACID1:
+	case REG_BSSID1:
+	case REG_MACID + 4:
+	case REG_MACID + 5:
+	case REG_MACID1 + 4:
+	case REG_MACID1 + 5:
+		return false;
+	case REG_MACID + 1 ... REG_MACID + 3:
+	case REG_BSSID + 1 ... REG_BSSID + 3:
+	case REG_MACID1 + 1 ... REG_MACID1 + 3:
+	case REG_BSSID1 + 1 ... REG_BSSID1 + 3:
+		return !dword_aligned;
+	default:
+		break;
+	}
+
+	switch (off & ~3) {
+	case REG_FPGA0_XA_HSSI_PARM2:
+	case REG_FPGA0_XB_HSSI_PARM2:
+	case REG_CCK0_TX_FILTER1:
+	case REG_CCK0_TX_FILTER2:
+	case REG_CCK0_DEBUG_PORT:
+	case 0x0c4c:
+	case REG_RXIGI_A:
+	case 0x0c58:
+	case REG_OFDM0_XA_TX_IQ_IMBALANCE:
+	case REG_OFDM0_XB_TX_IQ_IMBALANCE:
+	case REG_TXAGCIDX:
+	case REG_3WIRE_SWB:
+		return false;
+	default:
+		return true;
+	}
+}
+
+static u32 rtw_sdio_s9082c_fixup_read(struct rtw_dev *rtwdev, u32 orig_addr,
+				      u32 val, u8 width)
+{
+	u32 out = 0;
+	u8 i;
+
+	for (i = 0; i < width; i++) {
+		u8 byte = (val >> (8 * i)) & 0xff;
+		u32 off;
+
+		if ((orig_addr & RTW_SDIO_BUS_MSK) == SDIO_LOCAL_OFFSET) {
+			byte = rtw_sdio_nibble_permute(byte);
+		} else {
+			off = (orig_addr + i) & WLAN_IOREG_REG_MSK;
+			if (!(off == REG_CR && byte == 0xea &&
+			      !test_bit(RTW_FLAG_POWERON, rtwdev->flags)) &&
+			    rtw_sdio_s9082c_needs_bitrev(orig_addr, off, width))
+				byte = bitrev8(byte);
+		}
+
+		out |= (u32)byte << (8 * i);
+	}
+
+	return out;
+}
+
+static u32 rtw_sdio_s9082c_fixup_write(u32 orig_addr, u32 val, u8 width)
+{
+	u32 out = 0;
+	u8 i;
+
+	for (i = 0; i < width; i++) {
+		u8 byte = (val >> (8 * i)) & 0xff;
+		u32 off;
+
+		if ((orig_addr & RTW_SDIO_BUS_MSK) == SDIO_LOCAL_OFFSET) {
+			byte = rtw_sdio_nibble_permute(byte);
+		} else {
+			off = (orig_addr + i) & WLAN_IOREG_REG_MSK;
+			if (rtw_sdio_s9082c_needs_bitrev(orig_addr, off, width))
+				byte = bitrev8(byte);
+		}
+
+		out |= (u32)byte << (8 * i);
+	}
+
+	return out;
+}
+
 static u8 rtw_sdio_read8(struct rtw_dev *rtwdev, u32 addr)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 	bool direct, bus_claim;
+	u32 orig_addr = addr;
 	int ret;
 	u8 val;
 
@@ -284,6 +406,9 @@ static u8 rtw_sdio_read8(struct rtw_dev *rtwdev, u32 addr)
 	if (ret)
 		rtw_warn(rtwdev, "sdio read8 failed (0x%x): %d", addr, ret);
 
+	if (rtwdev->chip->sdio_reg_scrambling)
+		val = rtw_sdio_s9082c_fixup_read(rtwdev, orig_addr, val, 1);
+
 	return val;
 }
 
@@ -291,6 +416,7 @@ static u16 rtw_sdio_read16(struct rtw_dev *rtwdev, u32 addr)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 	bool direct, bus_claim;
+	u32 orig_addr = addr;
 	int ret;
 	u16 val;
 
@@ -312,6 +438,9 @@ static u16 rtw_sdio_read16(struct rtw_dev *rtwdev, u32 addr)
 	if (ret)
 		rtw_warn(rtwdev, "sdio read16 failed (0x%x): %d", addr, ret);
 
+	if (rtwdev->chip->sdio_reg_scrambling)
+		val = rtw_sdio_s9082c_fixup_read(rtwdev, orig_addr, val, 2);
+
 	return val;
 }
 
@@ -319,6 +448,7 @@ static u32 rtw_sdio_read32(struct rtw_dev *rtwdev, u32 addr)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 	bool direct, bus_claim;
+	u32 orig_addr = addr;
 	u32 val;
 	int ret;
 
@@ -339,6 +469,9 @@ static u32 rtw_sdio_read32(struct rtw_dev *rtwdev, u32 addr)
 
 	if (ret)
 		rtw_warn(rtwdev, "sdio read32 failed (0x%x): %d", addr, ret);
+
+	if (rtwdev->chip->sdio_reg_scrambling)
+		val = rtw_sdio_s9082c_fixup_read(rtwdev, orig_addr, val, 4);
 
 	return val;
 }
@@ -402,7 +535,11 @@ static void rtw_sdio_write8(struct rtw_dev *rtwdev, u32 addr, u8 val)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 	bool direct, bus_claim;
+	u32 orig_addr = addr;
 	int ret;
+
+	if (rtwdev->chip->sdio_reg_scrambling)
+		val = rtw_sdio_s9082c_fixup_write(orig_addr, val, 1);
 
 	direct = rtw_sdio_use_direct_io(rtwdev, addr);
 	addr = rtw_sdio_to_io_address(rtwdev, addr, direct);
@@ -427,7 +564,11 @@ static void rtw_sdio_write16(struct rtw_dev *rtwdev, u32 addr, u16 val)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 	bool direct, bus_claim;
+	u32 orig_addr = addr;
 	int ret;
+
+	if (rtwdev->chip->sdio_reg_scrambling)
+		val = rtw_sdio_s9082c_fixup_write(orig_addr, val, 2);
 
 	direct = rtw_sdio_use_direct_io(rtwdev, addr);
 	addr = rtw_sdio_to_io_address(rtwdev, addr, direct);
@@ -452,7 +593,11 @@ static void rtw_sdio_write32(struct rtw_dev *rtwdev, u32 addr, u32 val)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 	bool direct, bus_claim;
+	u32 orig_addr = addr;
 	int ret;
+
+	if (rtwdev->chip->sdio_reg_scrambling)
+		val = rtw_sdio_s9082c_fixup_write(orig_addr, val, 4);
 
 	direct = rtw_sdio_use_direct_io(rtwdev, addr);
 	addr = rtw_sdio_to_io_address(rtwdev, addr, direct);
@@ -477,6 +622,9 @@ static u32 rtw_sdio_get_tx_addr(struct rtw_dev *rtwdev, size_t size,
 				enum rtw_tx_queue_type queue)
 {
 	u32 txaddr;
+
+	if (rtwdev->chip->ops->sdio_get_tx_addr)
+		return rtwdev->chip->ops->sdio_get_tx_addr(rtwdev, size, queue);
 
 	switch (queue) {
 	case RTW_TX_QUEUE_BCN:
@@ -679,6 +827,10 @@ static int rtw_sdio_check_free_txpg(struct rtw_dev *rtwdev, u8 queue,
 				    size_t count)
 {
 	unsigned int pages_free, pages_needed;
+
+	if (rtwdev->chip->ops->sdio_check_tx_credits)
+		return rtwdev->chip->ops->sdio_check_tx_credits(rtwdev, queue,
+								count);
 
 	if (rtw_is_8723bs(rtwdev)) {
 		atomic_t *dedicated;
@@ -932,7 +1084,19 @@ static int rtw_sdio_write_port_generic(struct rtw_dev *rtwdev,
 				       enum rtw_tx_queue_type queue, u32 txaddr,
 				       size_t write_size, bool indicate_tx)
 {
+	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 	int ret;
+
+	if (rtwdev->chip->ops->sdio_check_tx_credits) {
+		guard(mutex)(&rtwsdio->tx_credit_lock);
+
+		ret = rtw_sdio_check_free_txpg(rtwdev, queue, skb->len);
+		if (ret)
+			return ret;
+
+		return rtw_sdio_write_to_port(rtwdev, skb, queue, txaddr,
+					      write_size, indicate_tx);
+	}
 
 	ret = rtw_sdio_check_free_txpg(rtwdev, queue, write_size);
 	if (ret)
@@ -992,6 +1156,11 @@ static void rtw_sdio_init(struct rtw_dev *rtwdev)
 static void rtw_sdio_enable_rx_aggregation(struct rtw_dev *rtwdev)
 {
 	u8 size, timeout;
+
+	if (rtwdev->chip->ops->sdio_enable_rx_agg) {
+		rtwdev->chip->ops->sdio_enable_rx_agg(rtwdev);
+		return;
+	}
 
 	switch (rtwdev->chip->id) {
 	case RTW_CHIP_TYPE_8723B:
@@ -1251,6 +1420,8 @@ static void rtw_sdio_interface_cfg(struct rtw_dev *rtwdev)
 	val &= 0xfff8;
 	if (rtw_is_8723bs(rtwdev))
 		val |= BIT_SDIO_TX_CTRL_ALWAYS_RECOGNIZE;
+	else if (rtwdev->chip->sdio_reg_scrambling)
+		val |= BIT_SDIO_TX_CTRL_INT_CLR;
 	rtw_write32(rtwdev, REG_SDIO_TX_CTRL, val);
 }
 
@@ -1332,19 +1503,24 @@ static int rtw_sdio_write_data_h2c(struct rtw_dev *rtwdev, u8 *buf, u32 size)
 	return rtw_sdio_write_data(rtwdev, &pkt_info, skb, RTW_TX_QUEUE_H2C);
 }
 
+static bool rtw_sdio_needs_tx_retry(struct rtw_dev *rtwdev)
+{
+	return rtw_is_8723bs(rtwdev) ||
+	       rtwdev->chip->ops->sdio_check_tx_credits;
+}
+
 /*
  * Both this and the wake below hold the TX queue lock across the length check
  * and the flag update, so a queue is only ever stopped while it really is
  * above the watermark, and the drain path always sees the flag the producer
  * set.
  */
-static void rtw_sdio_8723bs_stop_tx_queue(struct rtw_dev *rtwdev,
-					  enum rtw_tx_queue_type queue,
-					  u16 q_map)
+static void rtw_sdio_stop_tx_queue(struct rtw_dev *rtwdev,
+				   enum rtw_tx_queue_type queue, u16 q_map)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 
-	if (!rtw_is_8723bs(rtwdev) || queue >= RTW_TX_QUEUE_BCN)
+	if (!rtw_sdio_needs_tx_retry(rtwdev) || queue >= RTW_TX_QUEUE_BCN)
 		return;
 
 	guard(spinlock_irqsave)(&rtwsdio->tx_queue[queue].lock);
@@ -1359,13 +1535,12 @@ static void rtw_sdio_8723bs_stop_tx_queue(struct rtw_dev *rtwdev,
 	ieee80211_stop_queue(rtwdev->hw, q_map);
 }
 
-static void rtw_sdio_8723bs_wake_tx_queue(struct rtw_dev *rtwdev,
-					  enum rtw_tx_queue_type queue,
-					  u16 q_map)
+static void rtw_sdio_wake_tx_queue(struct rtw_dev *rtwdev,
+				   enum rtw_tx_queue_type queue, u16 q_map)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 
-	if (!rtw_is_8723bs(rtwdev) || queue >= RTW_TX_QUEUE_BCN)
+	if (!rtw_sdio_needs_tx_retry(rtwdev) || queue >= RTW_TX_QUEUE_BCN)
 		return;
 
 	guard(spinlock_irqsave)(&rtwsdio->tx_queue[queue].lock);
@@ -1401,7 +1576,7 @@ static int rtw_sdio_tx_write(struct rtw_dev *rtwdev,
 	/* The TX worker may already have freed the skb, so do not touch it. */
 	skb_queue_tail(&rtwsdio->tx_queue[queue], skb);
 
-	rtw_sdio_8723bs_stop_tx_queue(rtwdev, queue, q_map);
+	rtw_sdio_stop_tx_queue(rtwdev, queue, q_map);
 
 	return 0;
 }
@@ -1442,14 +1617,17 @@ static int rtw_sdio_rxfifo_recv(struct rtw_dev *rtwdev, u32 rx_len)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 	const struct rtw_chip_info *chip = rtwdev->chip;
-	u32 pkt_desc_sz = chip->rx_pkt_desc_sz;
 	struct ieee80211_rx_status rx_status;
 	struct rtw_rx_pkt_stat pkt_stat;
 	struct sk_buff *skb, *split_skb;
 	u32 pkt_offset, curr_pkt_len;
+	u32 pkt_desc_sz, rx_align;
 	size_t bufsz;
 	u8 *rx_desc;
 	int ret;
+
+	pkt_desc_sz = chip->rx_pkt_desc_sz;
+	rx_align = chip->sdio_rx_align ? : RTW_SDIO_DATA_PTR_ALIGN;
 
 	bufsz = sdio_align_size(rtwsdio->sdio_func, rx_len);
 
@@ -1475,8 +1653,7 @@ static int rtw_sdio_rxfifo_recv(struct rtw_dev *rtwdev, u32 rx_len)
 		pkt_offset = pkt_desc_sz + pkt_stat.drv_info_sz +
 			     pkt_stat.shift;
 
-		curr_pkt_len = ALIGN(pkt_offset + pkt_stat.pkt_len,
-				     RTW_SDIO_DATA_PTR_ALIGN);
+		curr_pkt_len = ALIGN(pkt_offset + pkt_stat.pkt_len, rx_align);
 
 		if (unlikely(pkt_offset + pkt_stat.pkt_len > rx_len)) {
 			rtw_dbg(rtwdev, RTW_DBG_SDIO,
@@ -1777,44 +1954,21 @@ static int rtw_sdio_process_tx_queue(struct rtw_dev *rtwdev,
 		return ret;
 	}
 
-	rtw_sdio_8723bs_wake_tx_queue(rtwdev, queue, q_map);
+	rtw_sdio_wake_tx_queue(rtwdev, queue, q_map);
 
 	return 0;
 }
 
 /*
- * A page or output queue shortage, and a failed skb expansion, are transient
- * and leave the frame queued, so come back for it shortly. That matters once
- * the mac80211 queue can be stopped: a stopped queue is handed no further
- * frames, so nothing else would kick this work item and the access category
- * would stay stopped for good. The remaining errors are logged where they
- * happen and are not retried.
+ * For chips that enable rtw_sdio_needs_tx_retry(), -EBUSY (page/OQT
+ * shortage) and -ENOMEM (skb expansion failure) are transient errors that
+ * leave the frame queued and schedule a delayed retry after trying lower
+ * priority queues; other errors are logged where they occur and are not
+ * scheduled for delayed retry.
  *
  * After a management frame, restart from the highest priority queue so the
  * join sequence is not held up behind a data backlog.
  */
-static bool rtw_sdio_8723bs_reschedule_tx(struct rtw_dev *rtwdev,
-					  struct rtw_sdio_work_data *work_data,
-					  enum rtw_tx_queue_type queue, int ret)
-{
-	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
-	unsigned long delay;
-
-	if (!rtw_is_8723bs(rtwdev))
-		return false;
-
-	if (ret == -EBUSY || ret == -ENOMEM)
-		delay = RTW_SDIO_TX_RETRY_DELAY;
-	else if (ret == 0 && queue == RTW_TX_QUEUE_MGMT)
-		delay = 0;
-	else
-		return false;
-
-	queue_delayed_work(rtwsdio->txwq, &work_data->work, delay);
-
-	return true;
-}
-
 static void rtw_sdio_tx_handler(struct work_struct *work)
 {
 	struct rtw_sdio_work_data *work_data =
@@ -1823,6 +1977,7 @@ static void rtw_sdio_tx_handler(struct work_struct *work)
 	struct rtw_sdio *rtwsdio;
 	struct rtw_dev *rtwdev;
 	int limit, queue, ret;
+	bool retry = false;
 
 	rtwdev = work_data->rtwdev;
 	rtwsdio = (struct rtw_sdio *)rtwdev->priv;
@@ -1841,14 +1996,26 @@ static void rtw_sdio_tx_handler(struct work_struct *work)
 			if (ret > 0)
 				break;
 
-			if (rtw_sdio_8723bs_reschedule_tx(rtwdev, work_data,
-							  queue, ret))
-				return;
+			if (rtw_sdio_needs_tx_retry(rtwdev)) {
+				if (ret == -EBUSY || ret == -ENOMEM) {
+					retry = true;
+					break;
+				}
+				if (ret == 0 && queue == RTW_TX_QUEUE_MGMT) {
+					queue_delayed_work(rtwsdio->txwq,
+							   &work_data->work, 0);
+					return;
+				}
+			}
 
 			if (skb_queue_empty(&rtwsdio->tx_queue[queue]))
 				break;
 		}
 	}
+
+	if (retry)
+		queue_delayed_work(rtwsdio->txwq, &work_data->work,
+				   RTW_SDIO_TX_RETRY_DELAY);
 }
 
 static void rtw_sdio_free_irq(struct rtw_dev *rtwdev,
