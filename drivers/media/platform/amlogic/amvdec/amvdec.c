@@ -636,12 +636,28 @@ find_format(const struct amvdec_format *fmts, u32 size, u32 pixfmt)
 	return NULL;
 }
 
+static bool fbc_formats = true;
+module_param(fbc_formats, bool, 0644);
+MODULE_PARM_DESC(fbc_formats,
+		 "Offer the compressed CAPTURE formats where the SoC has them (default: yes; no: NV12 only)");
+
+static bool vdec_pixfmt_cap_offered(u32 pixfmt_cap)
+{
+	return READ_ONCE(fbc_formats) ||
+	       (pixfmt_cap != V4L2_PIX_FMT_AM21B &&
+		pixfmt_cap != V4L2_PIX_FMT_AM21C);
+}
+
 static unsigned int
 vdec_supports_pixfmt_cap(const struct amvdec_format *fmt_out, u32 pixfmt_cap)
 {
 	int i;
 
-	for (i = 0; fmt_out->pixfmts_cap[i]; i++)
+	if (!vdec_pixfmt_cap_offered(pixfmt_cap))
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(fmt_out->pixfmts_cap) &&
+		    fmt_out->pixfmts_cap[i]; i++)
 		if (fmt_out->pixfmts_cap[i] == pixfmt_cap)
 			return 1;
 
@@ -870,11 +886,20 @@ static int vdec_enum_fmt(struct file *file, void *fh, struct v4l2_fmtdesc *f)
 		f->pixelformat = fmt_out->pixfmt;
 		f->flags = fmt_out->flags;
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
-		fmt_out = sess->fmt_out;
-		if (f->index >= 4 || !fmt_out->pixfmts_cap[f->index])
-			return -EINVAL;
+		unsigned int i, n = 0;
 
-		f->pixelformat = fmt_out->pixfmts_cap[f->index];
+		fmt_out = sess->fmt_out;
+		for (i = 0; i < ARRAY_SIZE(fmt_out->pixfmts_cap) &&
+			    fmt_out->pixfmts_cap[i]; i++) {
+			if (!vdec_pixfmt_cap_offered(fmt_out->pixfmts_cap[i]))
+				continue;
+			if (n++ == f->index) {
+				f->pixelformat = fmt_out->pixfmts_cap[i];
+				return 0;
+			}
+		}
+
+		return -EINVAL;
 	} else {
 		return -EINVAL;
 	}
