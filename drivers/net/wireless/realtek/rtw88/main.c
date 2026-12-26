@@ -1787,6 +1787,8 @@ static void __update_firmware_info_legacy(struct rtw_dev *rtwdev,
 				(struct rtw_fw_hdr_legacy *)fw->firmware->data;
 
 	fw->h2c_version = 0;
+	if (fw->firmware->size < sizeof(*legacy))
+		return;
 	fw->version = le16_to_cpu(legacy->version);
 	fw->sub_version = legacy->subversion1;
 	fw->sub_index = legacy->subversion2;
