@@ -734,9 +734,12 @@ static void rtw_ops_sta_statistics(struct ieee80211_hw *hw,
 				   struct station_info *sinfo)
 {
 	struct rtw_sta_info *si = (struct rtw_sta_info *)sta->drv_priv;
+	struct rtw_dev *rtwdev = hw->priv;
 
-	sinfo->txrate = si->ra_report.txrate;
-	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
+	if (rtwdev->chip->c2h_ra_report_size) {
+		sinfo->txrate = si->ra_report.txrate;
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
+	}
 }
 
 static void rtw_ops_flush(struct ieee80211_hw *hw,
@@ -797,6 +800,9 @@ static int rtw_ops_set_bitrate_mask(struct ieee80211_hw *hw,
 				    const struct cfg80211_bitrate_mask *mask)
 {
 	struct rtw_dev *rtwdev = hw->priv;
+
+	if (!rtwdev->chip->c2h_ra_report_size)
+		return -EOPNOTSUPP;
 
 	mutex_lock(&rtwdev->mutex);
 	rtw_ra_mask_info_update(rtwdev, vif, mask);

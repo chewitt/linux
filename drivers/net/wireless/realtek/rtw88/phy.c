@@ -660,7 +660,8 @@ static void rtw_phy_rrsr_update(struct rtw_dev *rtwdev)
 	struct rtw_dm_info *dm_info = &rtwdev->dm_info;
 
 	dm_info->rrsr_mask_min = RRSR_RATE_ORDER_MAX;
-	rtw_iterate_stas(rtwdev, rtw_phy_rrsr_mask_min_iter, rtwdev);
+	if (rtwdev->chip->c2h_ra_report_size)
+		rtw_iterate_stas(rtwdev, rtw_phy_rrsr_mask_min_iter, rtwdev);
 	rtw_write32_mask(rtwdev, REG_RRSR, RRSR_RATE_ORDER_MAX,
 			 dm_info->rrsr_val_init & dm_info->rrsr_mask_min);
 }
