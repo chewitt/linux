@@ -796,7 +796,7 @@ static int rtw_sdio_8723bs_wait_tx_oqt(struct rtw_dev *rtwdev)
 		usleep_range(1000, 2000);
 	} while (time_before(jiffies, deadline));
 
-	return -EBUSY;
+	return -ETIMEDOUT;
 }
 
 static void rtw_sdio_8723bs_consume_txpg(struct rtw_dev *rtwdev, u8 queue,
@@ -1903,39 +1903,6 @@ static int rtw_sdio_process_tx_queue(struct rtw_dev *rtwdev,
 	return 0;
 }
 
-/*
- * A page or output queue shortage, and a failed skb expansion, are transient
- * and leave the frame queued, so come back for it shortly. That matters once
- * the mac80211 queue can be stopped: a stopped queue is handed no further
- * frames, so nothing else would kick this work item and the access category
- * would stay stopped for good. The remaining errors are logged where they
- * happen and are not retried.
- *
- * After a management frame, restart from the highest priority queue so the
- * join sequence is not held up behind a data backlog.
- */
-static bool rtw_sdio_8723bs_reschedule_tx(struct rtw_dev *rtwdev,
-					  struct rtw_sdio_work_data *work_data,
-					  enum rtw_tx_queue_type queue, int ret)
-{
-	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
-	unsigned long delay;
-
-	if (!rtw_is_8723bs(rtwdev))
-		return false;
-
-	if (ret == -EBUSY || ret == -ENOMEM)
-		delay = RTW_SDIO_TX_RETRY_DELAY;
-	else if (ret == 0 && queue == RTW_TX_QUEUE_MGMT)
-		delay = 0;
-	else
-		return false;
-
-	queue_delayed_work(rtwsdio->txwq, &work_data->work, delay);
-
-	return true;
-}
-
 static void rtw_sdio_tx_handler(struct work_struct *work)
 {
 	struct rtw_sdio_work_data *work_data =
@@ -1944,6 +1911,7 @@ static void rtw_sdio_tx_handler(struct work_struct *work)
 	struct rtw_sdio *rtwsdio;
 	struct rtw_dev *rtwdev;
 	int limit, queue, ret;
+	bool retry = false;
 
 	rtwdev = work_data->rtwdev;
 	rtwsdio = (struct rtw_sdio *)rtwdev->priv;
@@ -1962,14 +1930,31 @@ static void rtw_sdio_tx_handler(struct work_struct *work)
 			if (ret > 0)
 				break;
 
-			if (rtw_sdio_8723bs_reschedule_tx(rtwdev, work_data,
-							  queue, ret))
-				return;
+			if (rtw_is_8723bs(rtwdev)) {
+				if (ret == -ETIMEDOUT) {
+					retry = true;
+					goto out;
+				}
+				if (ret == -EBUSY || ret == -ENOMEM) {
+					retry = true;
+					break;
+				}
+				if (ret == 0 && queue == RTW_TX_QUEUE_MGMT) {
+					queue_delayed_work(rtwsdio->txwq,
+							   &work_data->work, 0);
+					return;
+				}
+			}
 
 			if (skb_queue_empty(&rtwsdio->tx_queue[queue]))
 				break;
 		}
 	}
+
+out:
+	if (retry)
+		queue_delayed_work(rtwsdio->txwq, &work_data->work,
+				   RTW_SDIO_TX_RETRY_DELAY);
 }
 
 static void rtw_sdio_free_irq(struct rtw_dev *rtwdev,
