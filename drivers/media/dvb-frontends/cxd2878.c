@@ -1954,7 +1954,7 @@ static int cxd2878_read_status(struct dvb_frontend *fe,
 	int ret = 0;
 	u8 data = 0;
 	u8 syncstat ,tslockstat,unlockdetected,vqlockstat=0;
-	u32 ifout,per = 0;
+	u32 per = 0;
 	u8 tmp[2],qam = 0;
 	u16 tmp16 = 0;
 	s32  rflevel=0,snr=0;
@@ -1962,7 +1962,6 @@ static int cxd2878_read_status(struct dvb_frontend *fe,
 	*status = 0;
 	switch (c->delivery_system){
 		case SYS_DVBT:	 // miss dvbt EchoOptimization
-			ifout = 400;
 			cxd2878_wr(dev,dev->slvt,0x00,0x10);
 			cxd2878_rdm(dev,dev->slvt,0x10,&data,1);
 			syncstat = data & 0x07;
@@ -1975,7 +1974,6 @@ static int cxd2878_read_status(struct dvb_frontend *fe,
 						FE_HAS_SYNC | FE_HAS_LOCK;
 			break;
 		case SYS_DVBT2:
-			ifout = 400;
 			cxd2878_wr(dev,dev->slvt,0x00,0x20);
 			cxd2878_rdm(dev,dev->slvt,0x10,&data,1);
 			syncstat = data & 0x07;
@@ -1992,7 +1990,6 @@ static int cxd2878_read_status(struct dvb_frontend *fe,
 		case SYS_DVBC_ANNEX_A:
 		case SYS_DVBC_ANNEX_B:
 		case SYS_DVBC_ANNEX_C:
-			ifout = 150;
 
 			cxd2878_wr(dev,dev->slvt,0x00,0x40);
 			cxd2878_rdm(dev,dev->slvt,0x88,&data,1);
@@ -2007,7 +2004,6 @@ static int cxd2878_read_status(struct dvb_frontend *fe,
 						FE_HAS_SYNC | FE_HAS_LOCK;
 			break;
 		case SYS_ISDBT:
-			ifout = 450;
 			cxd2878_wr(dev,dev->slvt,0x00,0x60);
 			cxd2878_rdm(dev,dev->slvt,0x10,&data,1);
 			
@@ -2022,7 +2018,6 @@ static int cxd2878_read_status(struct dvb_frontend *fe,
 				*status = FE_HAS_SIGNAL | FE_HAS_CARRIER;
 			break;
 		case SYS_ATSC:
-			ifout = 500;
 			cxd2878_wr(dev,dev->slvm,0x00,0x0F);
 			cxd2878_rdm(dev,dev->slvm,0x11,&data,1);
 			tslockstat = data&0x01;
