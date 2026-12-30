@@ -7,6 +7,11 @@
  */
 
 #include <linux/bitrev.h>
+#include <linux/i2c.h>
+#include <linux/mod_devicetable.h>
+#include <linux/module.h>
+#include <media/dvb_frontend.h>
+#include <media/dvb_fwnode.h>
 #include "r848.h"
 #include "r848_priv.h"
 
@@ -4317,7 +4322,63 @@ struct dvb_frontend *r848_attach(struct dvb_frontend *fe,
 	fe->tuner_priv = priv;
 	return fe;
 }
-EXPORT_SYMBOL(r848_attach);
+EXPORT_SYMBOL_GPL(r848_attach);
+
+/*
+ * Device-tree glue: the tuner as an I2C device that attaches to the frontend
+ * connected to its IF output (include/media/dvb_fwnode.h). The driver keeps
+ * a pointer to the configuration and updates its register cache.
+ */
+struct r848_dt {
+	struct dvb_fe_part part;
+	struct r848_config cfg;
+	struct i2c_adapter *i2c;
+};
+
+static int r848_dt_attach(struct dvb_fe_part *part, struct dvb_frontend *fe)
+{
+	struct r848_dt *dt = container_of(part, struct r848_dt, part);
+
+	return dvb_attach(r848_attach, fe, &dt->cfg, dt->i2c) ? 0 : -ENODEV;
+}
+
+static const struct dvb_fe_part_ops r848_dt_part_ops = {
+	.attach = r848_dt_attach,
+};
+
+static int r848_dt_probe(struct i2c_client *client)
+{
+	struct r848_dt *dt;
+
+	dt = devm_kzalloc(&client->dev, sizeof(*dt), GFP_KERNEL);
+	if (!dt)
+		return -ENOMEM;
+
+	dt->cfg.i2c_address = client->addr;
+	dt->i2c = client->adapter;
+
+	dt->part.dev = &client->dev;
+	dt->part.ops = &r848_dt_part_ops;
+	dt->part.in_port = DVB_FE_PORT_NONE;
+	dt->part.out_port = DVB_FE_PORT_OUT;
+
+	return devm_dvb_fe_part_register(&dt->part);
+}
+
+static const struct of_device_id r848_of_match[] = {
+	{ .compatible = "rafaelmicro,r848" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, r848_of_match);
+
+static struct i2c_driver r848_dt_driver = {
+	.driver = {
+		.name = "r848",
+		.of_match_table = r848_of_match,
+	},
+	.probe = r848_dt_probe,
+};
+module_i2c_driver(r848_dt_driver);
 
 MODULE_DESCRIPTION("Rafael R848 silicon tuner driver");
 MODULE_AUTHOR("Luis Alves <ljalvs@gmail.com>");
