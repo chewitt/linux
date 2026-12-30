@@ -1160,6 +1160,8 @@ static int mxl60x_dt_probe(struct i2c_client *client)
 	if (device_property_read_bool(dev, "maxlinear,external-agc"))
 		dt->cfg.agc_type = MXL60X_AGC_EXTERNAL;
 	dt->cfg.invert_if = device_property_read_bool(dev, "maxlinear,invert-if");
+	dt->cfg.keep_xtal_cfg =
+		device_property_read_bool(dev, "maxlinear,keep-xtal-config");
 
 	dt->part.dev = dev;
 	dt->part.ops = &mxl60x_dt_part_ops;
