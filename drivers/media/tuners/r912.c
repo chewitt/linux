@@ -241,7 +241,7 @@ u8 R912_Filt_Cal_ADC(struct r912_priv *priv, u32 IF_Freq, u8 R912_BW, u8 FilCal_
 //---------------------------------------------------------------------------
 // I2C functions
 //---------------------------------------------------------------------------
-int R912_Convert(int InvertNum)
+static int R912_Convert(int InvertNum)
 {
 	int ReturnNum = 0;
 	int AddNum    = 0x80;
@@ -260,7 +260,7 @@ int R912_Convert(int InvertNum)
 	return ReturnNum;
 }
 
-int r912_i2c_readreg(struct r912_priv *priv, u8 *data, u16 size)
+static int r912_i2c_readreg(struct r912_priv *priv, u8 *data, u16 size)
 {
 	int ret;
 	struct i2c_msg msg[1] = {
@@ -284,7 +284,7 @@ int r912_i2c_readreg(struct r912_priv *priv, u8 *data, u16 size)
 	return ret;
 }
 
-int r912_i2c_writereg(struct r912_priv *priv, u8 *data, u16 size)
+static int r912_i2c_writereg(struct r912_priv *priv, u8 *data, u16 size)
 {
 	int ret;
 	struct i2c_msg msg ={
@@ -302,7 +302,7 @@ int r912_i2c_writereg(struct r912_priv *priv, u8 *data, u16 size)
 	return ret;
 }
 
-bool I2C_Write_Len(struct r912_priv *priv, I2C_LEN_TYPE *R912_I2C_Len)
+static bool I2C_Write_Len(struct r912_priv *priv, I2C_LEN_TYPE *R912_I2C_Len)
 {
 	int ret = 0;
 	u8 buffer[64] = {0};
@@ -326,7 +326,7 @@ bool I2C_Write_Len(struct r912_priv *priv, I2C_LEN_TYPE *R912_I2C_Len)
 		return true;
 }
 
-bool I2C_Write(struct r912_priv *priv, I2C_TYPE *R912_I2C)
+static bool I2C_Write(struct r912_priv *priv, I2C_TYPE *R912_I2C)
 {
 	I2C_LEN_TYPE i2c_para;
 
@@ -342,7 +342,7 @@ bool I2C_Write(struct r912_priv *priv, I2C_TYPE *R912_I2C)
     return true;
 }
 
-bool I2C_Read_Len(struct r912_priv *priv, I2C_LEN_TYPE *R912_I2C_Len)
+static bool I2C_Read_Len(struct r912_priv *priv, I2C_LEN_TYPE *R912_I2C_Len)
 {
 	int ret = 0;
 	u8 buffer[64] = {0};
@@ -367,7 +367,7 @@ bool I2C_Read_Len(struct r912_priv *priv, I2C_LEN_TYPE *R912_I2C_Len)
 //---------------------------------------------------------------------------
 // Lock status
 //---------------------------------------------------------------------------
-int R912_GetLockStatus(struct r912_priv *priv)
+static int R912_GetLockStatus(struct r912_priv *priv)
 {
 	int ret;
     I2C_LEN_TYPE i2c_para;
@@ -5281,7 +5281,7 @@ R912_ErrCode R912_SetXtalIntCap(struct r912_priv *priv, R912_Xtal_Cap_TYPE R912_
 
 //-------------------------------------------------------------------------------------------
 
-void r912_release(struct dvb_frontend *fe)
+static void r912_release(struct dvb_frontend *fe)
 {
 
 	kfree(fe->tuner_priv);
