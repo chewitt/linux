@@ -397,7 +397,6 @@ static int ConfigureTS(struct cxd_state *state,
 	u8 serialTs;
     u8 tsRateCtrlOff;
     u8 tsInOff;
-    u8 backwardsCompatible = 0;
 	struct ts_clk tsClk;
 
 	struct ts_clk sTsClk[2][6] = {
@@ -436,8 +435,6 @@ static int ConfigureTS(struct cxd_state *state,
 		goto error;
 	}
 	if ((tsRateCtrlOff & 0x01) && (tsInOff & 0x01)) {
-        backwardsCompatible = 1;
-
         if (serialTs & 0x80)
             tsClk = bsTsClk[state->ContinuousClock];
         else
