@@ -1411,6 +1411,8 @@ patternProperties:
     description: Quanta Computer Inc.
   "^radxa,.*":
     description: Radxa
+  "^rafaelmicro,.*":
+    description: Rafael Microelectronics, Inc.
   "^raidsonic,.*":
     description: RaidSonic Technology GmbH
   "^ralink,.*":
