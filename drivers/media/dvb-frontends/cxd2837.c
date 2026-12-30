@@ -7,8 +7,12 @@
  *
  */
 
+#include <linux/clk.h>
+#include <linux/gpio/consumer.h>
 #include <linux/kernel.h>
+#include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/property.h>
 #include <linux/moduleparam.h>
 #include <linux/init.h>
 #include <linux/delay.h>
@@ -18,6 +22,7 @@
 #include <asm/div64.h>
 #include <linux/int_log.h>
 #include "media/dvb_frontend.h"
+#include <media/dvb_fwnode.h>
 #include "cxd2837.h"
 
 
@@ -1780,7 +1785,98 @@ err1:
 	dev_dbg(&i2c->dev, "%s: failed=%d\n", __func__, ret);
 	return NULL;
 }
-EXPORT_SYMBOL(cxd2837_attach);
+EXPORT_SYMBOL_GPL(cxd2837_attach);
+
+/*
+ * Device-tree glue: the chip as an I2C device that provides its frontend as
+ * a frontend part (include/media/dvb_fwnode.h). The legacy attach function
+ * creates the frontend each time a TS receiver gets it.
+ */
+struct cxd2837_dt {
+	struct dvb_fe_part part;
+	struct cxd2837_cfg cfg;
+	struct i2c_adapter *i2c;
+};
+
+static struct dvb_frontend *cxd2837_dt_get_frontend(struct dvb_fe_part *part)
+{
+	struct cxd2837_dt *dt = container_of(part, struct cxd2837_dt, part);
+	struct dvb_frontend *fe;
+
+	fe = dvb_attach(cxd2837_attach, dt->i2c, &dt->cfg);
+
+	return fe ?: ERR_PTR(-ENODEV);
+}
+
+static const struct dvb_fe_part_ops cxd2837_dt_part_ops = {
+	.get_frontend = cxd2837_dt_get_frontend,
+};
+
+static int cxd2837_dt_probe(struct i2c_client *client)
+{
+	struct device *dev = &client->dev;
+	struct gpio_desc *reset;
+	struct cxd2837_dt *dt;
+	struct clk *xtal;
+
+	dt = devm_kzalloc(dev, sizeof(*dt), GFP_KERNEL);
+	if (!dt)
+		return -ENOMEM;
+
+	xtal = devm_clk_get_enabled(dev, NULL);
+	if (IS_ERR(xtal))
+		return dev_err_probe(dev, PTR_ERR(xtal),
+				     "failed to get crystal clock\n");
+
+	switch (clk_get_rate(xtal)) {
+	case 20500000:
+		dt->cfg.xtal = XTAL_20500KHz;
+		break;
+	case 41000000:
+		dt->cfg.xtal = XTAL_41000KHz;
+		break;
+	default:
+		return dev_err_probe(dev, -EINVAL,
+				     "unsupported crystal frequency %lu Hz\n",
+				     clk_get_rate(xtal));
+	}
+
+	dt->cfg.adr = client->addr;
+	dt->i2c = client->adapter;
+
+	/* the GPIO's active level holds the chip in reset */
+	reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(reset))
+		return dev_err_probe(dev, PTR_ERR(reset),
+				     "failed to get reset GPIO\n");
+	if (reset) {
+		msleep(600);
+		gpiod_set_value_cansleep(reset, 0);
+		msleep(200);
+	}
+
+	dt->part.dev = dev;
+	dt->part.ops = &cxd2837_dt_part_ops;
+	dt->part.in_port = DVB_FE_PORT_IN;
+	dt->part.out_port = DVB_FE_PORT_OUT;
+
+	return devm_dvb_fe_part_register(&dt->part);
+}
+
+static const struct of_device_id cxd2837_of_match[] = {
+	{ .compatible = "sony,cxd2837" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, cxd2837_of_match);
+
+static struct i2c_driver cxd2837_dt_driver = {
+	.driver = {
+		.name = "cxd2837",
+		.of_match_table = cxd2837_of_match,
+	},
+	.probe = cxd2837_dt_probe,
+};
+module_i2c_driver(cxd2837_dt_driver);
 
 MODULE_DESCRIPTION("Sony CXD2837 DVB-T/T2/C demodulator driver");
 MODULE_AUTHOR("Ralph Metzler, Manfred Voelkel");
