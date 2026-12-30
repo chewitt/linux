@@ -2071,7 +2071,7 @@ err1:
 	return NULL;
 }
 
-EXPORT_SYMBOL(avl6211_attach);
+EXPORT_SYMBOL_GPL(avl6211_attach);
 
 MODULE_DESCRIPTION("Availink AVL6211/AV2011 Demod/Tuner Driver");
 MODULE_AUTHOR("Sasa Savic <sasa.savic.sr@gmail.com>");
