@@ -337,6 +337,23 @@ err:
 	return ret;
 }
 
+/* for resets, which the chip may not acknowledge */
+static void avl6211_i2c_write32_noack(struct avl6211_state *state, u32 addr,
+				      u32 data)
+{
+	u8 buf[7], *p;
+	struct i2c_msg msg = {
+		.addr = state->config->demod_address,
+		.buf = buf,
+		.len = sizeof(buf),
+	};
+
+	format_addr(addr, buf);
+	p = buf + 3;
+	format_32(data, p);
+	i2c_transfer(state->i2c, &msg, 1);
+}
+
 static int avl6211_get_op_status(struct avl6211_state *state)
 {
 	int ret;
@@ -1794,7 +1811,7 @@ static int avl6211_setup_pll(struct avl6211_state *state,
 		goto err;
 
 	/* Reset do not check for error */
-	avl6211_i2c_write32(state, reset_register_addr, 1);
+	avl6211_i2c_write32_noack(state, reset_register_addr, 1);
 
 	state->demod_freq = pll_ptr->demod_freq;
 	state->fec_freq = pll_ptr->fec_freq;
@@ -1868,7 +1885,7 @@ static int avl6211_load_firmware(struct dvb_frontend *fe)
 		goto err;
 
 	/* Reset do not check for error */
-	avl6211_i2c_write32(state, core_reset_b_reg, 1);
+	avl6211_i2c_write32_noack(state, core_reset_b_reg, 1);
 
 	kfree(buffer);
 	return 0;
