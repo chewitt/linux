@@ -904,7 +904,7 @@ static int meson_stb_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to initialize\n");
 
-	ret = dvb_register_adapter(&stb->adapter, "Amlogic STB demux",
+	ret = dvb_register_adapter(&stb->adapter, "Amlogic DVB demux",
 				   THIS_MODULE, dev, adapter_nr);
 	if (ret < 0)
 		return dev_err_probe(dev, ret,
@@ -964,7 +964,7 @@ static struct platform_driver meson_stb_driver = {
 	.probe = meson_stb_probe,
 	.remove = meson_stb_remove,
 	.driver = {
-		.name = "meson-stb-demux",
+		.name = "meson-demux",
 		.of_match_table = meson_stb_of_match,
 	},
 };
