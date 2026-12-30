@@ -929,6 +929,9 @@ static int mxl60x_init(struct dvb_frontend *fe)
 	if (ret)
 		goto err;
 
+	if (fe->ops.i2c_gate_ctrl)
+		fe->ops.i2c_gate_ctrl(fe, 0);
+
 	return 0;
 
 err:
