@@ -113,6 +113,8 @@ static int R848_Muti_Read(struct r848_priv *priv, u8 *IMR_Result_Data)
 		}
 #endif
 		ret = r848_rdm(priv, 0x00, buf, 2);
+		if (ret)
+			return RT_Fail;
 		ReadData = (buf[1] & 0x3f);
 
 		ReadAmount = ReadAmount + (u16)ReadData;
