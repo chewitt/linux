@@ -95,10 +95,15 @@ static int i2c_write(struct i2c_adapter *adap, u8 adr, u8 *data, int len)
 	return ret;
 }
 
+#define MAX_WRITE_REGSIZE 16
+
 static int writeregs(struct cxd_state *state, u8 adr, u8 reg,
 		     u8 *regd, u16 len)
 {
-	u8 data[len + 1];
+	u8 data[MAX_WRITE_REGSIZE + 1];
+
+	if (len > MAX_WRITE_REGSIZE)
+		return -EINVAL;
 
 	data[0] = reg;
 	memcpy(data + 1, regd, len);
