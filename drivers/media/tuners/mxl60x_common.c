@@ -641,13 +641,15 @@ static int mxl60x_set_xtal(struct mxl60x_state *state)
 	u8 d = 0;
 	int ret;
 
-	d = (u8)((state->config.xtal_freq_hz << 5) |
-		 (state->config.xtal_cap & 0x1F));
-	d |= (state->config.clk_out_enable << 7);
+	if (!state->config.keep_xtal_cfg) {
+		d = (u8)((state->config.xtal_freq_hz << 5) |
+			 (state->config.xtal_cap & 0x1F));
+		d |= (state->config.clk_out_enable << 7);
 
-	ret = mxl60x_write_reg(state, 0x01, d);
-	if (ret)
-		goto err;
+		ret = mxl60x_write_reg(state, 0x01, d);
+		if (ret)
+			goto err;
+	}
 
 	d = (0x01 & (u8)state->config.clk_out_div);
 
