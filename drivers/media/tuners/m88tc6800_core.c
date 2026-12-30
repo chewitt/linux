@@ -82,7 +82,7 @@ int m88tc6800_write_reg(struct m88tc6800_priv *priv, u8 reg, u8 val)
 	return ret;
 }
 
-int m88tc6800_write_data(struct m88tc6800_priv *priv, u8 *data, size_t len)
+static int m88tc6800_write_data(struct m88tc6800_priv *priv, u8 *data, size_t len)
 {
 	struct i2c_msg msg = { .addr = priv->config.addr, .flags = 0,
 			       .buf = data, .len = len };
