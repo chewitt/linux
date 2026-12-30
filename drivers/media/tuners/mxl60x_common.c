@@ -1171,6 +1171,7 @@ static int mxl60x_dt_probe(struct i2c_client *client)
 
 static const struct of_device_id mxl60x_of_match[] = {
 	{ .compatible = "maxlinear,mxl603", .data = (void *)MXL60X_603 },
+	{ .compatible = "maxlinear,mxl608", .data = (void *)MXL60X_608 },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mxl60x_of_match);
