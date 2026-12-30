@@ -1136,6 +1136,8 @@ patternProperties:
     description: Mobileye Vision Technologies Ltd.
   "^modtronix,.*":
     description: Modtronix Engineering
+  "^montage,.*":
+    description: Montage Technology Co., Ltd.
   "^moortec,.*":
     description: Moortec Semiconductor Ltd.
   "^mosaixtech,.*":
