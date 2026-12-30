@@ -426,6 +426,11 @@ int meson_amvdec_codec_hevc_verify_fbc_guards(struct amvdec_session *sess,
 			ret |= meson_amvdec_dma_verify_guard(dev, name,
 							 &comm->fbc_buffer_guard[i]);
 		}
+		if (comm->fbc_slot_vaddr[i]) {
+			scnprintf(name, sizeof(name), "%s.fbc_slot[%d]", prefix, i);
+			ret |= meson_amvdec_dma_verify_guard(dev, name,
+							 &comm->fbc_slot_guard[i]);
+		}
 		if (comm->mmu_header_vaddr[i]) {
 			scnprintf(name, sizeof(name), "%s.fbc_header[%d]", prefix, i);
 			ret |= meson_amvdec_dma_verify_guard(dev, name,
@@ -535,6 +540,102 @@ static int codec_hevc_alloc_mmu_headers(struct amvdec_session *sess,
 	return 0;
 }
 
+static void codec_hevc_free_fbc_slot(struct device *dev,
+				     struct codec_hevc_common *comm, unsigned int s)
+{
+	if (comm->fbc_slot_vaddr[s])
+		meson_amvdec_dma_free_guarded(dev, comm->fbc_slot_paddr[s],
+					      &comm->fbc_slot_guard[s]);
+	comm->fbc_slot_vaddr[s] = NULL;
+	comm->fbc_slot_paddr[s] = 0;
+	comm->fbc_slot_size[s] = 0;
+	comm->fbc_slot_owner[s] = 0;
+}
+
+static bool codec_hevc_fbc_pooled(struct amvdec_session *sess, int is_10bit)
+{
+	return sess->fmt_out->pixfmt == V4L2_PIX_FMT_HEVC_SLICE &&
+	       codec_hevc_use_downsample(sess, sess->pixfmt_cap, is_10bit) &&
+	       !codec_hevc_use_mmu(sess, sess->pixfmt_cap, is_10bit);
+}
+
+/*
+ * Give a body to the job's destination and every picture in its DPB, reusing
+ * those of pictures that left the DPB. Return 1 when a mapping changed.
+ */
+static int codec_hevc_assign_fbc_slots(struct amvdec_session *sess,
+				       struct codec_hevc_common *comm, u32 size)
+{
+	struct device *dev = sess->core->dev;
+	bool live[MAX_REF_PIC_NUM] = {};
+	struct vb2_buffer *vb;
+	unsigned int i, s;
+	int changed = 0;
+
+	if (!sess->request_job.dst)
+		return 0;
+
+	vb = &sess->request_job.dst->vb2_buf;
+	if (vb->index < MAX_REF_PIC_NUM)
+		live[vb->index] = true;
+	for (i = 0; i < ARRAY_SIZE(sess->request_job.refs); i++) {
+		vb = sess->request_job.refs[i];
+		if (vb && vb->index < MAX_REF_PIC_NUM)
+			live[vb->index] = true;
+	}
+
+	for (s = 0; s < MAX_REF_PIC_NUM; s++) {
+		unsigned int owner = comm->fbc_slot_owner[s];
+
+		if (comm->fbc_slot_vaddr[s] && comm->fbc_slot_size[s] != size) {
+			if (owner)
+				comm->fbc_buffer_paddr[owner - 1] = 0;
+			codec_hevc_free_fbc_slot(dev, comm, s);
+			changed = 1;
+		}
+	}
+
+	for (i = 0; i < MAX_REF_PIC_NUM; i++) {
+		if (!live[i] || comm->fbc_buffer_paddr[i])
+			continue;
+
+		for (s = 0; s < MAX_REF_PIC_NUM; s++) {
+			unsigned int owner = comm->fbc_slot_owner[s];
+
+			if (comm->fbc_slot_vaddr[s] &&
+			    (!owner || !live[owner - 1]))
+				break;
+		}
+		if (s < MAX_REF_PIC_NUM && comm->fbc_slot_owner[s]) {
+			comm->fbc_buffer_paddr[comm->fbc_slot_owner[s] - 1] = 0;
+		} else if (s == MAX_REF_PIC_NUM) {
+			for (s = 0; s < MAX_REF_PIC_NUM; s++)
+				if (!comm->fbc_slot_vaddr[s])
+					break;
+			if (s == MAX_REF_PIC_NUM)
+				return -ENOMEM;
+			comm->fbc_slot_vaddr[s] =
+				meson_amvdec_dma_alloc_guarded(dev, size,
+							       &comm->fbc_slot_paddr[s],
+							       GFP_KERNEL | __GFP_NOWARN,
+							       &comm->fbc_slot_guard[s]);
+			if (!comm->fbc_slot_vaddr[s]) {
+				dev_err_ratelimited(dev,
+						    "Failed to allocate %u-byte FBC reference %u\n",
+						    size, s);
+				return -ENOMEM;
+			}
+			comm->fbc_slot_size[s] = size;
+		}
+
+		comm->fbc_slot_owner[s] = i + 1;
+		comm->fbc_buffer_paddr[i] = comm->fbc_slot_paddr[s];
+		changed = 1;
+	}
+
+	return changed;
+}
+
 void meson_amvdec_codec_hevc_free_fbc_buffers(struct amvdec_session *sess,
 				 struct codec_hevc_common *comm)
 {
@@ -567,12 +668,12 @@ void meson_amvdec_codec_hevc_free_fbc_buffers(struct amvdec_session *sess,
 
 	/* Non-MMU FBC bodies are contiguous and privately owned */
 	for (i = 0; i < MAX_REF_PIC_NUM; ++i) {
-		if (!comm->fbc_buffer_vaddr[i])
-			continue;
-		meson_amvdec_dma_free_guarded(dev, comm->fbc_buffer_paddr[i],
-					&comm->fbc_buffer_guard[i]);
+		if (comm->fbc_buffer_vaddr[i])
+			meson_amvdec_dma_free_guarded(dev, comm->fbc_buffer_paddr[i],
+						      &comm->fbc_buffer_guard[i]);
 		comm->fbc_buffer_vaddr[i] = NULL;
 		comm->fbc_buffer_paddr[i] = 0;
+		codec_hevc_free_fbc_slot(dev, comm, i);
 	}
 
 	if (comm->mmu_map_vaddr) {
@@ -608,6 +709,11 @@ static int codec_hevc_alloc_fbc_buffers(struct amvdec_session *sess,
 	fbc_pool.dev = dev;
 	list_splice_tail_init(&fbc_pool.park[1], &fbc_pool.free);
 	mutex_unlock(&fbc_pool.lock);
+
+	if (codec_hevc_fbc_pooled(sess, is_10bit)) {
+		ret = codec_hevc_assign_fbc_slots(sess, comm, am21_size);
+		return ret < 0 ? ret : 0;
+	}
 
 	n = codec_hevc_capture_buffers(sess, bufs);
 
@@ -805,11 +911,21 @@ int meson_amvdec_codec_hevc_ensure_frame_buffer(struct amvdec_session *sess,
 				   struct vb2_buffer *vb, int is_10bit)
 {
 	u32 idx = vb->index;
+	int changed = 0;
 
 	if (idx >= MAX_REF_PIC_NUM)
 		return -EINVAL;
 
-	if (codec_hevc_frame_buffer_backed(sess, comm, idx, is_10bit) &&
+	if (codec_hevc_fbc_pooled(sess, is_10bit)) {
+		u32 size = meson_amvdec_amfbc_size(sess->width, sess->height,
+						   is_10bit, 0);
+
+		changed = codec_hevc_assign_fbc_slots(sess, comm, size);
+		if (changed < 0)
+			return changed;
+	}
+
+	if (!changed && codec_hevc_frame_buffer_backed(sess, comm, idx, is_10bit) &&
 	    comm->anc_y_paddr[idx] &&
 	    comm->anc_y_paddr[idx] == codec_hevc_anc_y_addr(sess, comm, vb, is_10bit) &&
 	    codec_hevc_refs_mapped(sess, comm, is_10bit))

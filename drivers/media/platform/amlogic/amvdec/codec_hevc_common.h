@@ -38,6 +38,14 @@ struct codec_hevc_common {
 	dma_addr_t fbc_buffer_paddr[MAX_REF_PIC_NUM];
 	struct amvdec_dma_guard fbc_buffer_guard[MAX_REF_PIC_NUM];
 
+	/* Non-MMU HEVC downsampling: bodies shared by the DPB, not per buffer */
+	void      *fbc_slot_vaddr[MAX_REF_PIC_NUM];
+	dma_addr_t fbc_slot_paddr[MAX_REF_PIC_NUM];
+	struct amvdec_dma_guard fbc_slot_guard[MAX_REF_PIC_NUM];
+	u32        fbc_slot_size[MAX_REF_PIC_NUM];
+	/* capture index + 1 of the frame a body holds, 0 when unused */
+	u8         fbc_slot_owner[MAX_REF_PIC_NUM];
+
 	/*
 	 * MMU FBC (G12A+): the body is reached only through the per-frame
 	 * page map, so it needs no contiguity at all - it is assembled
