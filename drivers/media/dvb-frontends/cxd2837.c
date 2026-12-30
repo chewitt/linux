@@ -1176,7 +1176,7 @@ static int read_ber(struct dvb_frontend *fe, u32 *ber)
 		break;
 	}
 
-	return 0;
+	return ret;
 }
 
 static u32 sony_math_log10(u32 x)
@@ -1422,7 +1422,7 @@ static int read_ucblocks(struct dvb_frontend *fe, u32 *ucblocks)
 		break;
 	}
 
-	return 0;
+	return ret;
 }
 
 static int get_fe_t(struct cxd_state *state)
