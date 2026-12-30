@@ -5238,7 +5238,8 @@ R912_ErrCode R912_RfGainMode(struct r912_priv *priv, R912_RF_Gain_TYPE R912_RfGa
 //   Xtal_cap_load*2 = IC_Internal_cap + External_cap
 //   (default is for Xtal 16pF load)
 //--------------------------------------------------------------------//
-R912_ErrCode R912_SetXtalIntCap(struct r912_priv *priv, R912_Xtal_Cap_TYPE R912_XtalCapType)
+#if(R912_SHARE_XTAL_OUT==R912_TRUE)
+static R912_ErrCode R912_SetXtalIntCap(struct r912_priv *priv, R912_Xtal_Cap_TYPE R912_XtalCapType)
 {
 	 //Set internal Xtal cap 
 	if(R912_XtalCapType==XTAL_CAP_LARGE)  //for Xtal CL >16pF
@@ -5253,6 +5254,7 @@ R912_ErrCode R912_SetXtalIntCap(struct r912_priv *priv, R912_Xtal_Cap_TYPE R912_
 
 	return RT_Success;
 }
+#endif
 
 //-------------------------------------------------------------------------------------------
 
