@@ -213,6 +213,8 @@ patternProperties:
     description: Auvidea GmbH
   "^avago,.*":
     description: Avago Technologies
+  "^availink,.*":
+    description: Availink, Inc.
   "^avia,.*":
     description: avia semiconductor
   "^avic,.*":
